@@ -1,0 +1,11 @@
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+.vercel/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*

@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0F172A" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="WanderGuard" />
+    <title>WanderGuard-ADRD | 3D Spatial Digital Twin PWA</title>
+
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Full-bleed Three.js Canvas -->
+      <div id="canvas-container" aria-label="3D Spatial Digital Twin"></div>
+
+      <!-- Top Compact Header -->
+      <header class="top-bar glass">
+        <div class="brand">
+          <img src="./icons/icon.svg" alt="WanderGuard Icon" class="brand-icon" />
+          <div class="brand-text">
+            <span class="brand-title">WanderGuard-ADRD</span>
+            <span class="brand-sub">ODU Hands-On Lab · 2D → 3D Digital Twin</span>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <div id="status-pill" class="status-pill status-nominal">
+            <span class="pulse-dot"></span>
+            <span id="status-pill-text">NOMINAL</span>
+          </div>
+
+          <div class="mode-switch" role="group" aria-label="View Mode">
+            <button id="btn-mode-3d" class="mode-btn active">3D Twin</button>
+            <button id="btn-mode-2d" class="mode-btn">2D Map</button>
+            <button id="btn-mode-builder" class="mode-btn">2D Builder</button>
+          </div>
+
+          <button id="btn-toggle-panel" class="btn-chip active" title="Show / Hide Clinical Triage Panel">
+            Hide Triage
+          </button>
+          <button id="btn-audio-toggle" class="btn-chip" title="Toggle Voice & Audio Cues">Audio: Off</button>
+          <button id="btn-install-app" class="btn-chip btn-accent" title="Install as Mobile App">
+            + Install App
+          </button>
+        </div>
+      </header>
+
+      <!-- Floating Pill to Re-open Triage Panel when Closed -->
+      <button id="btn-reopen-panel" class="reopen-panel-btn glass hidden" title="Open Clinical Triage Panel">
+        <span class="pulse-dot"></span>
+        <span id="reopen-panel-label">◀ Triage Panel</span>
+      </button>
+
+      <!-- Floating Draw Zone Banner (in 3D/2D Simulation Mode) -->
+      <div id="draw-banner" class="draw-banner hidden">
+        <span>Draw Mode Active: Drag across floor to place a Red "Do Not Enter" zone</span>
+        <button id="btn-exit-draw" class="btn-mini">Done</button>
+      </div>
+
+      <!-- Bottom-Left Scenario & Tool Strip (Simulation Mode) -->
+      <section id="sim-controls-dock" class="controls-dock glass">
+        <div class="scenario-row" id="scenario-buttons"></div>
+        <div class="tool-row">
+          <button id="btn-draw-zone" class="tool-btn">Draw Zone</button>
+          <button id="btn-clear-zones" class="tool-btn">Clear Zones</button>
+          <button id="btn-toggle-entropy" class="tool-btn active">Entropy Grid</button>
+          <button id="btn-toggle-rf" class="tool-btn active">RF Anchors</button>
+          <button id="btn-toggle-sundown" class="tool-btn active">Sundown 5:15 PM</button>
+        </div>
+      </section>
+
+      <!-- Right Clinical Telemetry & LLM Triage Drawer (Simulation Mode) -->
+      <aside id="triage-drawer" class="triage-drawer glass">
+        <div class="drawer-desktop-header">
+          <span class="drawer-header-title">Clinical Triage &amp; Telemetry</span>
+          <button id="btn-close-panel" class="btn-mini" title="Close Panel (view full map)">✕ Close</button>
+        </div>
+
+        <button id="drawer-handle" class="drawer-handle" aria-label="Toggle Clinical Telemetry Drawer">
+          <span class="handle-bar"></span>
+          <span class="handle-label" id="drawer-summary-line">Clinical Triage &amp; Telemetry ▲</span>
+        </button>
+
+        <div class="drawer-scroll">
+          <div class="card resident-card">
+            <div class="row-between">
+              <div>
+                <div class="resident-name">Eleanor Vance, 82</div>
+                <div class="resident-meta">FAST Stage 6b · Wear OS Smartwatch (25 Hz)</div>
+              </div>
+              <div class="ttr-badge" id="ttr-badge">
+                <span class="ttr-label">LEAD TIME</span>
+                <span class="ttr-value" id="ttr-value">--</span>
+              </div>
+            </div>
+            <div class="risk-meter-wrap">
+              <div class="row-between small-label">
+                <span>Composite Risk Index (S_risk)</span>
+                <span id="risk-score-val">0.12</span>
+              </div>
+              <div class="risk-bar-bg">
+                <div id="risk-bar-fill" class="risk-bar-fill" style="width: 12%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="telemetry-grid">
+            <div class="metric-box">
+              <span class="metric-label">Stride CV</span>
+              <span class="metric-value" id="val-stride-cv">3.5%</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">RMS Jerk</span>
+              <span class="metric-value" id="val-rms-jerk">9.8 m/s³</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">Entropy H</span>
+              <span class="metric-value" id="val-entropy">1.85</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">Velocity</span>
+              <span class="metric-value" id="val-velocity">0.72 m/s</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="section-title">Alarm Fatigue Comparison (Shorr et al., 2012)</div>
+            <div class="alarm-compare">
+              <div class="alarm-stat alarm-legacy">
+                <span class="alarm-num" id="val-legacy-alarms">0</span>
+                <span class="alarm-caption">Legacy Door Buzzers (False)</span>
+              </div>
+              <div class="alarm-stat alarm-ours">
+                <span class="alarm-num" id="val-our-alarms">0</span>
+                <span class="alarm-caption">WanderGuard False Alarms</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <span class="section-title">Interactive Door Geofences (Tap to Cycle)</span>
+            </div>
+            <div class="door-grid" id="door-buttons"></div>
+          </div>
+
+          <div class="card llm-card">
+            <div class="row-between">
+              <span class="section-title">ODU Local LLM Triage (Llama-3-8B)</span>
+              <span class="tier-pill" id="llm-tier-badge">LEVEL_0_NOMINAL</span>
+            </div>
+
+            <div class="tier-steps">
+              <div class="tier-step" id="step-tier1">T1: Voice / Elif AI</div>
+              <div class="tier-step" id="step-tier2">T2: Light + Grid</div>
+              <div class="tier-step" id="step-tier3">T3: Nurse Brief</div>
+            </div>
+
+            <p class="llm-summary" id="llm-summary">
+              Normal indoor ambulation. Passive monitoring active.
+            </p>
+            <div class="llm-script" id="llm-script">
+              De-escalation Script: No intervention needed.
+            </div>
+
+            <div class="action-buttons">
+              <button id="btn-trigger-redirect" class="btn-primary">
+                Trigger Tier 1/2 Redirect
+              </button>
+              <button id="btn-intercept" class="btn-secondary">
+                Intercept / Reset
+              </button>
+            </div>
+
+            <details class="json-details">
+              <summary>View Structured JSON Dispatch Payload</summary>
+              <pre id="llm-json-pre">{}</pre>
+            </details>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 2D Floorplan Architect Studio Overlay -->
+      <section id="builder-overlay" class="builder-overlay hidden">
+        <canvas id="builder-canvas"></canvas>
+
+        <!-- Top Builder Strip: Presets, Image Trace, Save/Export & Convert 2D->3D -->
+        <div class="builder-top-bar glass">
+          <div class="builder-group">
+            <select id="select-preset" class="builder-select" title="Load Facility Template">
+              <option value="memory-care-wing">Memory Care Wing (24×16m)</option>
+              <option value="home-apartment">Home Apartment (16×12m)</option>
+              <option value="blank-studio">Blank Studio (20×14m)</option>
+            </select>
+
+            <label class="tool-btn upload-label" title="Upload paper floorplan photo to trace">
+              Trace Image
+              <input id="input-trace-file" type="file" accept="image/*" class="hidden" />
+            </label>
+
+            <div id="trace-controls" class="trace-controls hidden">
+              <label class="slider-wrap">
+                Opacity
+                <input id="range-trace-opacity" type="range" min="0.1" max="0.9" step="0.05" value="0.38" />
+              </label>
+              <label class="slider-wrap">
+                Scale
+                <input id="range-trace-scale" type="range" min="0.5" max="2.0" step="0.05" value="1.0" />
+              </label>
+              <button id="btn-clear-trace" class="btn-mini">Clear</button>
+            </div>
+
+            <button id="btn-export-json" class="tool-btn" title="Download Blueprint JSON">Export</button>
+            <label class="tool-btn upload-label" title="Import Blueprint JSON">
+              Import
+              <input id="input-import-json" type="file" accept="application/json,.json" class="hidden" />
+            </label>
+          </div>
+
+          <button id="btn-convert-3d" class="btn-primary convert-btn">
+            Convert 2D → 3D &amp; Run AI
+          </button>
+        </div>
+
+        <!-- Bottom Builder Tool Dock -->
+        <div class="builder-bottom-dock">
+          <!-- Context-sensitive Sub-Toolbar (Room Type / Furniture Type / Selection Actions) -->
+          <div id="builder-subbar" class="builder-subbar glass hidden">
+            <div id="subbar-room" class="subbar-group hidden">
+              <input id="input-room-name" type="text" class="builder-input" placeholder="Room Name (e.g. Dining)" value="New Room" />
+              <button class="sub-btn active" data-room-type="SAFE">Safe (Green)</button>
+              <button class="sub-btn" data-room-type="CAUTION">Caution (Amber)</button>
+              <button class="sub-btn" data-room-type="RESTRICTED">Restricted (Red)</button>
+            </div>
+
+            <div id="subbar-furniture" class="subbar-group hidden">
+              <button class="sub-btn active" data-furn="bed">Bed</button>
+              <button class="sub-btn" data-furn="chair">Chair</button>
+              <button class="sub-btn" data-furn="sofa">Sofa</button>
+              <button class="sub-btn" data-furn="table">Table</button>
+              <button class="sub-btn" data-furn="desk">Nurse Desk</button>
+              <button class="sub-btn" data-furn="piano">Piano</button>
+            </div>
+
+            <div id="subbar-selection" class="subbar-group hidden">
+              <span id="selected-label" class="sel-label">Selected: None</span>
+              <button id="btn-rotate-selected" class="sub-btn hidden">Rotate 45°</button>
+              <button id="btn-door-state-selected" class="sub-btn hidden">Toggle State</button>
+              <button id="btn-delete-selected" class="sub-btn danger">Delete</button>
+            </div>
+          </div>
+
+          <!-- Primary Architect Tools -->
+          <div class="builder-tools glass" id="builder-tools">
+            <button class="btool-btn active" data-tool="select">Select</button>
+            <button class="btool-btn" data-tool="pan">Pan</button>
+            <button class="btool-btn" data-tool="room">Room</button>
+            <button class="btool-btn" data-tool="wall">Wall</button>
+            <button class="btool-btn" data-tool="door">Door</button>
+            <button class="btool-btn" data-tool="furniture">Furniture</button>
+            <button class="btool-btn" data-tool="anchor">RF Anchor</button>
+            <button class="btool-btn" data-tool="spawn">Resident Start</button>
+            <button class="btool-btn" data-tool="erase">Erase</button>
+            <button id="btn-fit-2d" class="btool-btn">Fit View</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- PWA Install Helper Modal -->
+      <div id="install-modal" class="modal-backdrop hidden">
+        <div class="modal-card glass">
+          <div class="row-between">
+            <h3>Install WanderGuard-ADRD App</h3>
+            <button id="btn-close-modal" class="btn-mini">✕</button>
+          </div>
+          <p id="install-modal-desc">
+            Add this 2D→3D Digital Twin directly to your phone's home screen for instant one-tap show-and-tell demos—even offline!
+          </p>
+          <div id="install-prompt-section" class="hidden">
+            <button id="btn-native-install" class="btn-primary full-width">
+              Install to Home Screen
+            </button>
+          </div>
+          <div id="install-manual-steps" class="manual-steps">
+            <p><strong>iPhone / iPad (Safari):</strong> Tap the <strong>Share</strong> icon (square with up arrow) → <strong>Add to Home Screen</strong>.</p>
+            <p><strong>Android (Chrome):</strong> Tap the <strong>⋮ Menu</strong> → <strong>Install app</strong> or <strong>Add to Home screen</strong>.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
