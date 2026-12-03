@@ -292,15 +292,29 @@ export class Scene3D {
       const lintel = new THREE.Mesh(new THREE.BoxGeometry(dw + 0.2, 0.16, 0.24), frameMat);
       lintel.position.set(0, 2.2, 0);
 
+      // Door Contact / Reed Sensor LED box mounted on top frame
+      const sensorMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.7,
+      });
+      const sensorBox = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.3), sensorMat);
+      sensorBox.position.set(halfSpan - 0.25, 2.34, 0);
+
+      // Hinged door leaf pivot at left jamb so physical door swings open on sensor trigger
+      const doorLeafPivot = new THREE.Group();
+      doorLeafPivot.position.set(-halfSpan, 0, 0);
+
       const panelMat = new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.28,
+        opacity: 0.3,
         side: THREE.DoubleSide,
       });
       const panel = new THREE.Mesh(new THREE.BoxGeometry(dw - 0.1, 2.1, 0.12), panelMat);
-      panel.position.set(0, 1.05, 0);
+      panel.position.set(halfSpan, 1.05, 0);
       panel.userData = { doorId: door.id };
+      doorLeafPivot.add(panel);
 
       const padMat = new THREE.MeshBasicMaterial({
         color: colorHex,
@@ -316,14 +330,23 @@ export class Scene3D {
         `${door.id}: ${door.state}`,
         'rgba(15, 23, 42, 0.9)',
         '#FFFFFF',
-        2.85
+        2.95
       );
-      labelObj.sprite.position.set(0, 2.75, 0);
+      labelObj.sprite.position.set(0, 2.8, 0);
 
-      group.add(leftPost, rightPost, lintel, panel, pad, labelObj.sprite);
+      group.add(leftPost, rightPost, lintel, sensorBox, doorLeafPivot, pad, labelObj.sprite);
       this.facilityGroup.add(group);
       this.interactableMeshes.push(panel);
-      this.doorMeshes.set(door.id, { group, frameMat, panelMat, padMat, labelObj });
+      this.doorMeshes.set(door.id, {
+        group,
+        doorLeafPivot,
+        frameMat,
+        panelMat,
+        padMat,
+        sensorMat,
+        labelObj,
+        lastKey: '',
+      });
     }
 
     // 6. Ceiling RF Anchors
@@ -740,28 +763,53 @@ export class Scene3D {
     for (const door of this.sim.doors) {
       const obj = this.doorMeshes.get(door.id);
       if (!obj) continue;
+      const sensorState = door.sensorState || 'CLOSED';
+      const key = `${door.state}|${sensorState}`;
+      if (obj.lastKey === key) continue;
+      obj.lastKey = key;
+
       const colorHex = STATE_COLORS[door.state] || 0xf43f5e;
       obj.frameMat.color.setHex(colorHex);
       obj.frameMat.emissive.setHex(colorHex);
       obj.panelMat.color.setHex(colorHex);
       obj.padMat.color.setHex(colorHex);
 
+      const sensorHex =
+        sensorState === 'BREACHED' ? 0xf43f5e : sensorState === 'OPEN' ? 0xf59e0b : 0x38bdf8;
+      obj.sensorMat.color.setHex(sensorHex);
+      obj.sensorMat.emissive.setHex(sensorHex);
+
       const { ctx, tex } = obj.labelObj;
       ctx.clearRect(0, 0, 512, 128);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.fillStyle =
+        sensorState === 'BREACHED'
+          ? 'rgba(136, 19, 55, 0.94)'
+          : sensorState === 'OPEN'
+            ? 'rgba(120, 53, 15, 0.92)'
+            : 'rgba(15, 23, 42, 0.9)';
       ctx.beginPath();
       ctx.roundRect(10, 18, 492, 92, 20);
       ctx.fill();
       ctx.lineWidth = 4;
       ctx.strokeStyle =
-        door.state === 'RESTRICTED' ? '#F43F5E' : door.state === 'MONITORED' ? '#F59E0B' : '#10B981';
+        sensorState === 'BREACHED'
+          ? '#F43F5E'
+          : sensorState === 'OPEN'
+            ? '#F59E0B'
+            : door.state === 'RESTRICTED'
+              ? '#F43F5E'
+              : door.state === 'MONITORED'
+                ? '#F59E0B'
+                : '#10B981';
       ctx.stroke();
 
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 32px Roboto, system-ui, sans-serif';
+      ctx.font = 'bold 30px Roboto, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`${door.id}: ${door.state}`, 256, 65);
+      const badgeText =
+        sensorState === 'CLOSED' ? `${door.id}: ${door.state}` : `${door.id}: ${sensorState}!`;
+      ctx.fillText(badgeText, 256, 65);
       tex.needsUpdate = true;
     }
   }
@@ -929,6 +977,25 @@ export class Scene3D {
         this.opticalBarrierGroup.visible = false;
       }
     }
+
+    // Animate 3D Hinged Door Leaf & Reed Sensor LEDs
+    let doorChanged = false;
+    for (const door of this.sim.doors) {
+      const obj = this.doorMeshes.get(door.id);
+      if (!obj) continue;
+      if (obj.doorLeafPivot) {
+        obj.doorLeafPivot.rotation.y = -(door.openAmount || 0) * Math.PI * 0.44;
+      }
+      if (obj.sensorMat) {
+        const sState = door.sensorState || 'CLOSED';
+        obj.sensorMat.emissiveIntensity =
+          sState === 'CLOSED' ? 0.6 : 1.1 + 0.9 * Math.sin(nowSec * 10);
+      }
+      if (obj.lastKey !== `${door.state}|${door.sensorState || 'CLOSED'}`) {
+        doorChanged = true;
+      }
+    }
+    if (doorChanged) this.syncDoors();
 
     this.renderer.render(this.scene, this.camera);
   }

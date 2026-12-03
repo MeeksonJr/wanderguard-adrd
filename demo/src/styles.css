@@ -832,6 +832,165 @@ body,
   font-size: 12px;
 }
 
+/* Caregiver Notification Toast */
+.caregiver-toast {
+  position: fixed;
+  top: 72px;
+  left: 12px;
+  z-index: 32;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  border-radius: 14px;
+  padding: 11px 13px;
+  border-left: 4px solid var(--cyan);
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.55);
+  animation: toastSlideIn 0.22s ease;
+}
+
+.caregiver-toast.toast-urgent {
+  border-left-color: var(--crimson);
+  border-color: rgba(244, 63, 94, 0.55);
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.toast-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.2);
+  color: var(--cyan);
+}
+
+.caregiver-toast.toast-urgent .toast-badge {
+  background: rgba(244, 63, 94, 0.25);
+  color: #fda4af;
+}
+
+.toast-time {
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: auto;
+  margin-right: 6px;
+}
+
+.toast-title {
+  font-size: 13px;
+  font-weight: 700;
+  margin-top: 6px;
+  color: #ffffff;
+}
+
+.toast-detail {
+  font-size: 11px;
+  line-height: 1.4;
+  margin: 4px 0 9px;
+  color: #cbd5e1;
+}
+
+.toast-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* Live Room & Location Sharing Card */
+.loc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  margin-top: 5px;
+}
+
+.loc-label {
+  color: var(--muted);
+}
+
+.loc-value {
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.loc-coords {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--cyan);
+}
+
+.loc-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.loc-standby {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+.loc-live {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  animation: pulse 1.5s infinite;
+}
+
+.door-sensor-tag {
+  font-size: 9px;
+  font-weight: 700;
+  opacity: 0.9;
+}
+
+/* Sensor Event Log */
+.sensor-feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 115px;
+  overflow-y: auto;
+}
+
+.feed-empty {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.feed-item {
+  font-size: 10.5px;
+  line-height: 1.35;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.65);
+  border-left: 3px solid var(--cyan);
+  color: #e2e8f0;
+}
+
+.feed-item.feed-urgent {
+  border-left-color: var(--crimson);
+}
+
+.feed-meta {
+  display: block;
+  font-size: 9.5px;
+  color: var(--muted);
+  margin-bottom: 1px;
+}
+
 /* Mobile / Phone Responsive Bottom Sheet Layout */
 @media (max-width: 820px) {
   .brand-sub {
@@ -908,6 +1067,12 @@ body,
     left: 8px;
     right: 8px;
     padding: 8px;
+  }
+
+  .caregiver-toast {
+    top: 102px;
+    left: 8px;
+    width: calc(100vw - 16px);
   }
 
   .convert-btn {

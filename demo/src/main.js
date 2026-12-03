@@ -11,7 +11,9 @@ if ('serviceWorker' in navigator) {
 }
 
 // 2. Initialize Core Modules
-const sim = new SimulationEngine();
+const sim = new SimulationEngine({
+  onCaregiverNotification: (entry) => handleCaregiverNotification(entry),
+});
 const audio = new AudioFeedback();
 const canvasContainer = document.getElementById('canvas-container');
 const builderCanvas = document.getElementById('builder-canvas');
@@ -78,6 +80,23 @@ const btnTriggerRedirect = document.getElementById('btn-trigger-redirect');
 const btnIntercept = document.getElementById('btn-intercept');
 const scenarioButtonsEl = document.getElementById('scenario-buttons');
 const doorButtonsEl = document.getElementById('door-buttons');
+
+// Room-Exit, Caregiver Notification & Sensor Log Elements
+const caregiverToast = document.getElementById('caregiver-toast');
+const toastBadge = document.getElementById('toast-badge');
+const toastTime = document.getElementById('toast-time');
+const toastTitle = document.getElementById('toast-title');
+const toastDetail = document.getElementById('toast-detail');
+const btnDismissToast = document.getElementById('btn-dismiss-toast');
+const btnToastTriage = document.getElementById('btn-toast-triage');
+const btnToastRedirect = document.getElementById('btn-toast-redirect');
+
+const btnEnablePush = document.getElementById('btn-enable-push');
+const valCurrentRoom = document.getElementById('val-current-room');
+const badgeLocationSharing = document.getElementById('badge-location-sharing');
+const valLiveCoords = document.getElementById('val-live-coords');
+const btnSimDoorTest = document.getElementById('btn-sim-door-test');
+const sensorFeedList = document.getElementById('sensor-feed-list');
 
 // Builder Controls
 const selectPreset = document.getElementById('select-preset');
@@ -169,6 +188,7 @@ function setAppMode(mode) {
     triageDrawer.classList.add('hidden');
     btnReopenPanel.classList.add('hidden');
     btnTogglePanel.classList.add('hidden');
+    caregiverToast.classList.add('hidden');
     builderOverlay.classList.remove('hidden');
     editor2d.setActive(true);
     updateBuilderSubbars();
@@ -351,18 +371,28 @@ function renderScenarioButtons() {
     btn.title = s.description;
     btn.addEventListener('click', () => {
       sim.setScenario(s.id);
+      sim.dismissToast();
+      caregiverToast.classList.add('hidden');
       renderScenarioButtons();
+      renderDoorButtons();
     });
     scenarioButtonsEl.appendChild(btn);
   }
 }
 
+let lastDoorButtonsKey = '';
+
 function renderDoorButtons() {
+  const nextKey = sim.doors.map((d) => `${d.id}:${d.name}:${d.state}:${d.sensorState}`).join('|');
+  if (nextKey === lastDoorButtonsKey) return;
+  lastDoorButtonsKey = nextKey;
+
   doorButtonsEl.innerHTML = '';
   for (const door of sim.doors) {
+    const sState = door.sensorState || 'CLOSED';
     const btn = document.createElement('button');
     btn.className = `door-btn door-state-${door.state}`;
-    btn.innerHTML = `<strong>${door.id} · ${door.state}</strong><span>${door.name}</span>`;
+    btn.innerHTML = `<strong>${door.id} · ${door.state}</strong><span>${door.name}</span><span class="door-sensor-tag">Sensor: ${sState}</span>`;
     btn.addEventListener('click', () => {
       sim.cycleDoorState(door.id);
       scene3d.syncDoors();
@@ -371,6 +401,103 @@ function renderDoorButtons() {
     doorButtonsEl.appendChild(btn);
   }
 }
+
+let toastTimer = null;
+
+function renderSensorFeed() {
+  if (!sensorFeedList) return;
+  if (sim.notifications.length === 0) {
+    sensorFeedList.innerHTML = '<div class="feed-empty">Waiting for door contact or room-exit events...</div>';
+    return;
+  }
+  sensorFeedList.innerHTML = sim.notifications
+    .slice(0, 6)
+    .map(
+      (n) =>
+        `<div class="feed-item ${n.urgent ? 'feed-urgent' : ''}"><span class="feed-meta">${n.timestamp} · ${n.kind}</span><strong>${n.title}</strong></div>`
+    )
+    .join('');
+}
+
+function handleCaregiverNotification(entry) {
+  renderSensorFeed();
+  renderDoorButtons();
+  audio.playDoorSensorChime(entry.urgent);
+
+  if (activeAppMode !== 'BUILDER' && caregiverToast) {
+    caregiverToast.classList.remove('hidden');
+    caregiverToast.classList.toggle('toast-urgent', Boolean(entry.urgent));
+    toastBadge.textContent = entry.urgent ? 'CRITICAL EXIT SENSOR' : 'ROOM / DOOR SENSOR';
+    toastTime.textContent = entry.timestamp;
+    toastTitle.textContent = entry.title;
+    toastDetail.textContent = entry.detail;
+
+    if (toastTimer) clearTimeout(toastTimer);
+    if (!entry.urgent) {
+      toastTimer = setTimeout(() => caregiverToast.classList.add('hidden'), 9000);
+    }
+  }
+
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      new Notification(entry.title, {
+        body: entry.detail,
+        icon: './icons/icon-192.png',
+        tag: 'wanderguard-sensor',
+      });
+    } catch {
+      // Ignore mobile browsers requiring ServiceWorkerRegistration.showNotification
+    }
+  }
+}
+
+btnDismissToast.addEventListener('click', () => {
+  sim.dismissToast();
+  caregiverToast.classList.add('hidden');
+});
+
+btnToastTriage.addEventListener('click', () => {
+  if (activeAppMode === 'BUILDER') setAppMode('3D');
+  setPanelOpen(true);
+  if (window.innerWidth <= 820) triageDrawer.classList.add('expanded');
+  caregiverToast.classList.add('hidden');
+});
+
+btnToastRedirect.addEventListener('click', () => {
+  sim.triggerRedirect();
+  audio.playTier1CalmingCue();
+  caregiverToast.classList.add('hidden');
+});
+
+btnEnablePush.addEventListener('click', async () => {
+  if (typeof Notification === 'undefined') {
+    btnEnablePush.textContent = 'Push: N/A';
+    return;
+  }
+  try {
+    const res = await Notification.requestPermission();
+    btnEnablePush.textContent = res === 'granted' ? 'Push: On' : 'Push: Denied';
+    btnEnablePush.classList.toggle('active', res === 'granted');
+  } catch {
+    btnEnablePush.textContent = 'Push: N/A';
+  }
+});
+
+if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+  btnEnablePush.textContent = 'Push: On';
+  btnEnablePush.classList.add('active');
+}
+
+btnSimDoorTest.addEventListener('click', () => {
+  const closedDoors = sim.doors.filter((d) => d.sensorState === 'CLOSED');
+  const pool = closedDoors.length > 0 ? closedDoors : sim.doors;
+  if (pool.length === 0) return;
+  const nearest = pool.reduce((best, cur) =>
+    Math.hypot(cur.x - sim.x, cur.z - sim.z) < Math.hypot(best.x - sim.x, best.z - sim.z) ? cur : best
+  );
+  sim.triggerDoorSensor(nearest.id, 'MANUAL_UI_TEST');
+  scene3d.syncDoors();
+});
 
 function setDrawMode(flag) {
   scene3d.setDrawMode(flag);
@@ -456,6 +583,18 @@ function updateHUD() {
     statusPillText.textContent = 'NOMINAL';
   }
 
+  valCurrentRoom.textContent = sim.currentRoom;
+  if (sim.locationSharingActive) {
+    badgeLocationSharing.textContent = 'LIVE BROADCASTING';
+    badgeLocationSharing.className = 'loc-badge loc-live';
+    valLiveCoords.textContent = `(${sim.x.toFixed(1)}m, ${sim.z.toFixed(1)}m)`;
+  } else {
+    badgeLocationSharing.textContent = 'ROOM STANDBY';
+    badgeLocationSharing.className = 'loc-badge loc-standby';
+    valLiveCoords.textContent = 'Masked (In Room)';
+  }
+  renderDoorButtons();
+
   ttrValue.textContent = sim.timeToBreach !== null ? `${sim.timeToBreach}s` : '--';
   valStrideCv.textContent = `${sim.strideCV.toFixed(1)}%`;
   valRmsJerk.textContent = `${sim.rmsJerk.toFixed(1)} m/s³`;
@@ -503,3 +642,9 @@ function animate(now) {
 }
 
 requestAnimationFrame(animate);
+
+// Expose Hardware Telemetry Bridge for Wear OS Smartwatch & ESP32 Door Sensors
+window.WanderGuardTelemetry = {
+  sim,
+  injectHardwarePacket: (packet) => sim.injectHardwarePacket(packet),
+};

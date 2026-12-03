@@ -1,7 +1,7 @@
 /**
  * Offline Web Audio API & SpeechSynthesis Feedback Engine
  * Tier 1: Calming familiar voice / soft chime (Simulated Presence Therapy)
- * Tier 3: Gentle non-startling caregiver dispatch ping + optional mobile vibration
+ * Tier 3 / Door Sensor: Caregiver dispatch alert & mobile haptic feedback
  */
 
 export class AudioFeedback {
@@ -10,6 +10,7 @@ export class AudioFeedback {
     this.ctx = null;
     this.lastVoiceAt = 0;
     this.lastPingAt = 0;
+    this.lastDoorAt = 0;
   }
 
   setEnabled(flag) {
@@ -28,13 +29,30 @@ export class AudioFeedback {
     }
   }
 
+  playDoorSensorChime(isRestricted = false) {
+    if (!this.enabled) return;
+    const now = performance.now();
+    if (now - this.lastDoorAt < 2500) return;
+    this.lastDoorAt = now;
+
+    this._playSoftChime(isRestricted ? [987.77, 1318.51] : [659.25, 880.0], isRestricted ? 0.16 : 0.11);
+
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(isRestricted ? [150, 70, 150, 70, 150] : [90, 50, 90]);
+      } catch {
+        // Ignore unsupported vibration
+      }
+    }
+  }
+
   playTier1CalmingCue() {
     if (!this.enabled) return;
     const now = performance.now();
     if (now - this.lastVoiceAt < 9000) return;
     this.lastVoiceAt = now;
 
-    this._playSoftChime([523.25, 659.25, 783.99], 0.12); // C5-E5-G5 warm chord
+    this._playSoftChime([523.25, 659.25, 783.99], 0.12);
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
@@ -58,7 +76,7 @@ export class AudioFeedback {
     if (now - this.lastPingAt < 6500) return;
     this.lastPingAt = now;
 
-    this._playSoftChime([880, 1174.66], 0.14); // Clean clinical dual-tone ping
+    this._playSoftChime([880, 1174.66], 0.14);
 
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try {

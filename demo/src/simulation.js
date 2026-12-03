@@ -9,6 +9,14 @@ import { NavigationGrid } from './pathfinder.js';
 
 export const SCENARIOS = [
   {
+    id: 'room_exit',
+    label: 'Room-Exit Sensor',
+    shortLabel: 'Room Exit',
+    badge: 'DOOR SENSOR + LIVE GPS',
+    description:
+      'Simulates resident opening Room 101 door, triggering door reed sensor, live location sharing, and caregiver push notification.',
+  },
+  {
     id: 'direct',
     label: 'Direct Walk',
     shortLabel: 'Direct',
@@ -58,8 +66,10 @@ export const RESIDENT_PROFILE = {
 export const STORAGE_KEY = 'wanderguard_blueprint_v2';
 
 export class SimulationEngine {
-  constructor() {
+  constructor(callbacks = {}) {
+    this.callbacks = callbacks;
     this.blueprint = this._loadInitialBlueprint();
+    this._ensureDoorSensorFields();
     this.navGrid = new NavigationGrid(this.blueprint);
 
     this.scenario = 'exit_seeking';
@@ -70,7 +80,6 @@ export class SimulationEngine {
     this.time = 0;
     this.phaseTime = 0;
 
-    // Resident kinematic state
     const sp = this.blueprint.spawn || { x: -8.2, z: -4.4 };
     this.x = sp.x;
     this.z = sp.z;
@@ -80,6 +89,15 @@ export class SimulationEngine {
     this.az = 0;
     this.heading = 0;
     this.speed = 0;
+
+    // Room occupancy & live location sharing state
+    this.homeRoom = this._detectRoomAt(sp.x, sp.z) || 'Room 101 (Eleanor)';
+    this.currentRoom = this.homeRoom;
+    this.previousRoom = this.homeRoom;
+    this.locationSharingActive = false;
+    this.exitedAtTime = null;
+    this.notifications = [];
+    this.activeToast = null;
 
     // Biomechanical & Spatial telemetry
     this.strideCV = 4.1;
@@ -114,6 +132,10 @@ export class SimulationEngine {
     this.waypointIndex = 0;
     this.pacingEndpoints = [];
 
+    // External hardware override mode (Wear OS / ESP32 door sensor telemetry bridge)
+    this.hardwareFeedActive = false;
+    this.hardwareLastPacketAt = 0;
+
     this.setScenario('exit_seeking');
   }
 
@@ -123,6 +145,49 @@ export class SimulationEngine {
 
   get customZones() {
     return this.blueprint.customZones;
+  }
+
+  _ensureDoorSensorFields() {
+    for (const d of this.blueprint.doors || []) {
+      if (!d.sensorState) d.sensorState = 'CLOSED';
+      if (typeof d.openAmount !== 'number') d.openAmount = 0;
+      if (typeof d.openHoldTimer !== 'number') d.openHoldTimer = 0;
+      if (typeof d.sensorCooldown !== 'number') d.sensorCooldown = 0;
+      d._residentInZone = false;
+    }
+  }
+
+  _detectRoomAt(px, pz) {
+    let best = null;
+    let minArea = Infinity;
+    for (const r of this.blueprint.rooms || []) {
+      if (px >= r.xMin && px <= r.xMax && pz >= r.zMin && pz <= r.zMax) {
+        const area = (r.xMax - r.xMin) * (r.zMax - r.zMin);
+        if (area < minArea) {
+          minArea = area;
+          best = r.name;
+        }
+      }
+    }
+    return best || 'Corridor / Hallway';
+  }
+
+  _pushNotification(event) {
+    const entry = {
+      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      ...event,
+    };
+    this.notifications.unshift(entry);
+    if (this.notifications.length > 25) this.notifications.pop();
+    this.activeToast = entry;
+    if (this.callbacks.onCaregiverNotification) {
+      this.callbacks.onCaregiverNotification(entry);
+    }
+  }
+
+  dismissToast() {
+    this.activeToast = null;
   }
 
   _loadInitialBlueprint() {
@@ -135,7 +200,7 @@ export class SimulationEngine {
         }
       }
     } catch {
-      // Fallback to default preset
+      // Fallback
     }
     return createMemoryCareWingPreset();
   }
@@ -143,10 +208,17 @@ export class SimulationEngine {
   saveBlueprint() {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.blueprint));
+        const cleanBp = cloneBlueprint(this.blueprint);
+        for (const d of cleanBp.doors || []) {
+          delete d.sensorState;
+          delete d.openAmount;
+          delete d.openHoldTimer;
+          delete d.sensorCooldown;
+        }
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanBp));
       }
     } catch {
-      // Ignore quota errors
+      // Ignore
     }
   }
 
@@ -158,12 +230,18 @@ export class SimulationEngine {
   loadBlueprint(bp) {
     this.blueprint = cloneBlueprint(bp);
     if (!this.blueprint.customZones) this.blueprint.customZones = [];
+    this._ensureDoorSensorFields();
+    const sp = this.blueprint.spawn || { x: 0, z: 0 };
+    this.homeRoom = this._detectRoomAt(sp.x, sp.z);
     this.rebuildNavigation();
     this.saveBlueprint();
     this.setScenario(this.scenario);
   }
 
   rebuildNavigation() {
+    this._ensureDoorSensorFields();
+    const sp = this.blueprint.spawn || { x: 0, z: 0 };
+    this.homeRoom = this._detectRoomAt(sp.x, sp.z);
     this.navGrid.rebuild(this.blueprint);
     this._planScenarioRoute();
     this.saveBlueprint();
@@ -180,33 +258,45 @@ export class SimulationEngine {
     this.cellVisits.clear();
     this.visitHistory = [];
     this.pacingPassCooldown = 0;
+    this.hardwareFeedActive = false;
+
+    for (const d of this.doors) {
+      d.sensorState = 'CLOSED';
+      d.openAmount = 0;
+      d.openHoldTimer = 0;
+      d.sensorCooldown = 0;
+      d._residentInZone = false;
+    }
 
     const sp = this.blueprint.spawn || { x: 0, z: 0 };
+    this.homeRoom = this._detectRoomAt(sp.x, sp.z);
+
     if (id === 'pacing') {
       this.pacingEndpoints = this.navGrid.findPacingEndpoints();
       this.x = this.pacingEndpoints[0].x;
       this.z = this.pacingEndpoints[0].z;
+      this.locationSharingActive = true;
     } else if (id === 'lapping') {
       const safeGoal = this.navGrid.findSafeDestination(sp.x, sp.z);
       const r = 3.2;
-      const rawLoop = [
-        { x: safeGoal.x - r, z: safeGoal.z - r * 0.7 },
-        { x: safeGoal.x + r, z: safeGoal.z - r * 0.7 },
-        { x: safeGoal.x + r, z: safeGoal.z + r * 0.7 },
-        { x: safeGoal.x - r, z: safeGoal.z + r * 0.7 },
-      ].map((pt) => {
-        const c = this.navGrid.findNearestPassable(pt.x, pt.z);
-        return this.navGrid.cellToWorld(c.c, c.r);
-      });
-      this.x = rawLoop[0].x;
-      this.z = rawLoop[0].z;
+      const pt = { x: safeGoal.x - r, z: safeGoal.z - r * 0.7 };
+      const c = this.navGrid.findNearestPassable(pt.x, pt.z);
+      const w = this.navGrid.cellToWorld(c.c, c.r);
+      this.x = w.x;
+      this.z = w.z;
+      this.locationSharingActive = true;
     } else {
       const startCell = this.navGrid.findNearestPassable(sp.x, sp.z);
       const startW = this.navGrid.cellToWorld(startCell.c, startCell.r);
       this.x = startW.x;
       this.z = startW.z;
+      // In room_exit and direct, location sharing starts in Room Standby until she exits her room!
+      this.locationSharingActive = id !== 'room_exit' && id !== 'direct';
     }
 
+    this.currentRoom = this._detectRoomAt(this.x, this.z);
+    this.previousRoom = this.currentRoom;
+    this.exitedAtTime = null;
     this.vx = 0;
     this.vz = 0;
     this._planScenarioRoute();
@@ -249,14 +339,13 @@ export class SimulationEngine {
       const nextPt = this.navGrid.randomPassablePoint();
       this.routeWaypoints = this.navGrid.findPath(this.x, this.z, nextPt.x, nextPt.z);
       this.waypointIndex = 0;
-    } else if (this.scenario === 'exit_seeking') {
+    } else if (this.scenario === 'room_exit' || this.scenario === 'exit_seeking') {
       const restrictedDoors = this.doors.filter((d) => d.state === 'RESTRICTED');
       const monitoredDoors = this.doors.filter((d) => d.state === 'MONITORED');
       const candidates = restrictedDoors.length > 0 ? restrictedDoors : monitoredDoors;
 
       let goal = null;
       if (candidates.length > 0) {
-        // Pick closest restricted/monitored door (or EXIT-A if present on default preset)
         const targetDoor =
           candidates.find((d) => d.id === 'EXIT-A') ||
           candidates.reduce((best, cur) =>
@@ -264,12 +353,12 @@ export class SimulationEngine {
               ? cur
               : best
           );
+        const approachOffset = this.scenario === 'room_exit' ? 0.55 : 0.95;
         goal = {
-          x: targetDoor.x + (targetDoor.nx || 0) * 0.95,
-          z: targetDoor.z + (targetDoor.nz || 0) * 0.95,
+          x: targetDoor.x + (targetDoor.nx || 0) * approachOffset,
+          z: targetDoor.z + (targetDoor.nz || 0) * approachOffset,
         };
       } else {
-        // Check custom restricted rooms or drawn zones
         const badRoom = (this.blueprint.rooms || []).find((r) => r.type === 'RESTRICTED');
         const badZone = this.customZones[0];
         if (badRoom) {
@@ -282,6 +371,146 @@ export class SimulationEngine {
       }
       this.routeWaypoints = this.navGrid.findPath(this.x, this.z, goal.x, goal.z);
       this.waypointIndex = 0;
+    }
+  }
+
+  /**
+   * Manually trigger a virtual hardware Door Contact Sensor test (or real ESP32/MQTT packet)
+   */
+  triggerDoorSensor(doorId, reason = 'MANUAL_SENSOR_TEST') {
+    const door = this.doors.find((d) => d.id === doorId);
+    if (!door) return null;
+
+    const isRestricted = door.state === 'RESTRICTED';
+    door.sensorState = isRestricted ? 'BREACHED' : 'OPEN';
+    door.openHoldTimer = 3.2;
+    door.sensorCooldown = 3.8;
+    this.locationSharingActive = true;
+    if (this.exitedAtTime === null) this.exitedAtTime = this.time;
+
+    const kind = isRestricted ? 'EXIT_BREACH' : 'DOOR_OPENED';
+    const title = isRestricted
+      ? `CRITICAL: ${door.name} (${door.id}) Triggered!`
+      : `Door Sensor: ${door.name} (${door.id}) Opened`;
+    const detail = isRestricted
+      ? `${RESIDENT_PROFILE.name} sensor alert at restricted portal. Live location sharing active at (${this.x.toFixed(1)}m, ${this.z.toFixed(1)}m).`
+      : `Door contact sensor ${door.id} opened. Current zone: ${this.currentRoom}. Live coordinates (${this.x.toFixed(1)}m, ${this.z.toFixed(1)}m) shared with nurses.`;
+
+    this._pushNotification({
+      kind,
+      urgent: isRestricted,
+      doorId: door.id,
+      doorName: door.name,
+      room: this.currentRoom,
+      title,
+      detail,
+      reason,
+      coords: { x: Number(this.x.toFixed(2)), z: Number(this.z.toFixed(2)) },
+    });
+    return door;
+  }
+
+  /**
+   * Hardware Telemetry Bridge Hook for upcoming Wear OS Smartwatch + ESP32/BLE Door Sensors
+   */
+  injectHardwarePacket(packet = {}) {
+    this.hardwareFeedActive = true;
+    this.hardwareLastPacketAt = this.time;
+    if (typeof packet.x === 'number' && typeof packet.z === 'number') {
+      this.x = packet.x;
+      this.z = packet.z;
+    }
+    if (typeof packet.strideCV === 'number') this.strideCV = packet.strideCV;
+    if (typeof packet.rmsJerk === 'number') this.rmsJerk = packet.rmsJerk;
+    if (packet.doorId && (packet.doorState === 'OPEN' || packet.doorState === 'BREACHED')) {
+      this.triggerDoorSensor(packet.doorId, 'HARDWARE_PACKET');
+    }
+    this._evaluateDoorSensors(0.016);
+    this._evaluateHazardsAndPrediction();
+  }
+
+  _evaluateDoorSensors(dt) {
+    // 1. Update open/close door hinge animations & cooldowns
+    for (const door of this.doors) {
+      if (door.sensorCooldown > 0) door.sensorCooldown -= dt;
+      if (door.openHoldTimer > 0) {
+        door.openHoldTimer -= dt;
+        door.openAmount = Math.min(1, door.openAmount + dt * 4.8);
+      } else {
+        door.openAmount = Math.max(0, door.openAmount - dt * 3.2);
+        if (door.openAmount <= 0.02 && door.sensorState !== 'CLOSED') {
+          door.sensorState = 'CLOSED';
+        }
+      }
+
+      // Check proximity trigger when resident approaches/crosses doorway (latched so standing at door doesn't spam)
+      const dist = Math.hypot(this.x - door.x, this.z - door.z);
+      const triggerRadius = door.state === 'PERMITTED' ? 1.15 : 1.05;
+      if (dist > triggerRadius + 0.55) {
+        door._residentInZone = false;
+      }
+
+      // Keep door visibly held open while resident remains right at threshold (without duplicate toast spam)
+      if (dist <= triggerRadius && !this.redirectActive) {
+        door.openHoldTimer = Math.max(door.openHoldTimer, 0.6);
+      }
+
+      if (dist <= triggerRadius && !door._residentInZone && door.sensorCooldown <= 0 && !this.redirectActive) {
+        door._residentInZone = true;
+        door.sensorCooldown = 4.0;
+        door.openHoldTimer = 3.2;
+        const isRestricted = door.state === 'RESTRICTED';
+        door.sensorState = isRestricted ? 'BREACHED' : 'OPEN';
+        this.locationSharingActive = true;
+
+        if (isRestricted) {
+          this._pushNotification({
+            kind: 'EXIT_BREACH',
+            urgent: true,
+            doorId: door.id,
+            doorName: door.name,
+            room: this.currentRoom,
+            title: `EXIT ALERT: ${door.name} (${door.id}) Opened`,
+            detail: `${RESIDENT_PROFILE.name} reached restricted exit ${door.id}. Live location (${this.x.toFixed(1)}m, ${this.z.toFixed(1)}m) broadcast to caregivers!`,
+            coords: { x: Number(this.x.toFixed(2)), z: Number(this.z.toFixed(2)) },
+          });
+        } else {
+          this._pushNotification({
+            kind: 'DOOR_OPENED',
+            urgent: false,
+            doorId: door.id,
+            doorName: door.name,
+            room: this.currentRoom,
+            title: `Door Opened: ${door.name} (${door.id})`,
+            detail: `Door reed sensor triggered as ${RESIDENT_PROFILE.name} crossed threshold. Live location tracking active.`,
+            coords: { x: Number(this.x.toFixed(2)), z: Number(this.z.toFixed(2)) },
+          });
+        }
+      }
+    }
+
+    // 2. Detect room-leave transition (e.g. Room 101 -> Corridor / Hallway)
+    const detected = this._detectRoomAt(this.x, this.z);
+    if (detected !== this.currentRoom) {
+      this.previousRoom = this.currentRoom;
+      this.currentRoom = detected;
+
+      const leftHomeRoom =
+        this.previousRoom === this.homeRoom && detected !== this.homeRoom;
+      if (leftHomeRoom) {
+        this.locationSharingActive = true;
+        this.exitedAtTime = this.time;
+        this._pushNotification({
+          kind: 'ROOM_EXIT',
+          urgent: false,
+          doorId: null,
+          doorName: this.previousRoom,
+          room: this.currentRoom,
+          title: `Resident Left ${this.previousRoom}`,
+          detail: `${RESIDENT_PROFILE.name} exited ${this.previousRoom} into ${this.currentRoom}. Live smartwatch location sharing ON.`,
+          coords: { x: Number(this.x.toFixed(2)), z: Number(this.z.toFixed(2)) },
+        });
+      }
     }
   }
 
@@ -301,7 +530,9 @@ export class SimulationEngine {
     const nextIdx = (order.indexOf(door.state) + 1) % order.length;
     door.state = order[nextIdx];
     this.saveBlueprint();
-    if (this.scenario === 'exit_seeking') this._planScenarioRoute();
+    if (this.scenario === 'exit_seeking' || this.scenario === 'room_exit') {
+      this._planScenarioRoute();
+    }
     return door;
   }
 
@@ -375,6 +606,10 @@ export class SimulationEngine {
   }
 
   _updateKinematics(dt) {
+    if (this.hardwareFeedActive && this.time - this.hardwareLastPacketAt < 5.0) {
+      return;
+    }
+
     if (this.redirectActive) {
       this.redirectTimer += dt;
       const wp = this.routeWaypoints[Math.min(this.waypointIndex, Math.max(0, this.routeWaypoints.length - 1))];
@@ -393,6 +628,13 @@ export class SimulationEngine {
       return;
     }
 
+    // Room-Exit scenario pauses calmly inside bedroom for first 1.6s so observer sees STANDBY -> DOOR OPEN -> EXIT
+    if (this.scenario === 'room_exit' && this.phaseTime < 1.6) {
+      this.vx *= 0.7;
+      this.vz *= 0.7;
+      return;
+    }
+
     if (this.routeWaypoints.length === 0) {
       this._planScenarioRoute();
     }
@@ -406,7 +648,6 @@ export class SimulationEngine {
       }
     } else if (this.scenario === 'pacing') {
       const arrived = this._moveToward(wp.x, wp.z, 0.92, dt, 0.04);
-      // Detect lateral pass close to any restricted door
       for (const d of this.doors) {
         if (d.state !== 'PERMITTED' && Math.hypot(this.x - d.x, this.z - d.z) < 2.8 && this.pacingPassCooldown <= 0) {
           this.legacyFalseAlarms += 1;
@@ -429,18 +670,22 @@ export class SimulationEngine {
           this._planScenarioRoute();
         }
       }
-    } else if (this.scenario === 'exit_seeking') {
-      const speedTarget = this.waypointIndex >= Math.max(1, this.routeWaypoints.length - 2) ? 1.12 : 0.92;
-      const arrived = this._moveToward(wp.x, wp.z, speedTarget, dt, 0.06);
+    } else if (this.scenario === 'exit_seeking' || this.scenario === 'room_exit') {
+      const speedTarget =
+        this.scenario === 'room_exit' && this.currentRoom === this.homeRoom
+          ? 0.85
+          : this.waypointIndex >= Math.max(1, this.routeWaypoints.length - 2)
+            ? 1.12
+            : 0.92;
+      const arrived = this._moveToward(wp.x, wp.z, speedTarget, dt, 0.05);
       if (arrived) {
         if (this.waypointIndex < this.routeWaypoints.length - 1) {
           this.waypointIndex++;
         } else {
-          // Hesitation near exit threshold before resetting demo loop
           this.vx *= 0.84;
           this.vz *= 0.84;
-          if (this.phaseTime > 20) {
-            this.setScenario('exit_seeking');
+          if (this.phaseTime > 22) {
+            this.setScenario(this.scenario);
           }
         }
       }
@@ -482,6 +727,8 @@ export class SimulationEngine {
   }
 
   _evaluateGaitMetrics() {
+    if (this.hardwareFeedActive && this.time - this.hardwareLastPacketAt < 5.0) return;
+
     const wave = Math.sin(this.time * 2.4) * 0.6 + Math.cos(this.time * 4.1) * 0.4;
     if (this.redirectActive) {
       this.strideCV = 4.6 + wave * 0.4;
@@ -489,6 +736,18 @@ export class SimulationEngine {
       return;
     }
     switch (this.scenario) {
+      case 'room_exit':
+        if (this.phaseTime < 1.6) {
+          this.strideCV = 3.2 + wave * 0.25;
+          this.rmsJerk = 7.4 + wave * 0.5;
+        } else if (this.currentRoom === this.homeRoom) {
+          this.strideCV = 7.8 + wave * 0.7;
+          this.rmsJerk = 16.5 + wave * 1.5;
+        } else {
+          this.strideCV = 13.6 + wave * 1.0;
+          this.rmsJerk = 27.9 + wave * 2.6;
+        }
+        break;
       case 'direct':
         this.strideCV = 3.5 + wave * 0.35;
         this.rmsJerk = 9.8 + wave * 0.9;
@@ -540,13 +799,20 @@ export class SimulationEngine {
       }
       const phiDeg = (Math.acos(Math.max(-1, Math.min(1, cosPhi))) * 180) / Math.PI;
       const projectedVel = this.speed * Math.max(0.01, cosPhi);
-      const ttrSeconds = cosPhi > 0.5 && this.speed > 0.15 ? (dist / projectedVel) * 4.2 : null;
+      const atDoorThreshold = dist <= 1.35 && !this.redirectActive;
+      const ttrSeconds = atDoorThreshold
+        ? 0
+        : cosPhi > 0.5 && this.speed > 0.15
+          ? (dist / projectedVel) * 4.2
+          : null;
 
       hazards.push({
         id: door.id,
         name: door.name,
         kind: 'door',
         state: door.state,
+        sensorState: door.sensorState,
+        atThreshold: atDoorThreshold,
         x: door.x,
         z: door.z,
         dist,
@@ -556,7 +822,6 @@ export class SimulationEngine {
       });
     }
 
-    // Include custom drawn zones AND restricted rooms defined in 2D Builder
     const rectHazards = [
       ...this.customZones.map((z) => ({ ...z, kind: 'custom_zone' })),
       ...(this.blueprint.rooms || [])
@@ -614,7 +879,7 @@ export class SimulationEngine {
       const stateWeight = h.state === 'RESTRICTED' ? 1.0 : 0.65;
       const dirWeight = Math.max(0, h.cosPhi);
       const proxWeight = Math.max(0, 1 - h.dist / 16);
-      const insideBonus = h.inside ? 2.0 : 0;
+      const insideBonus = h.inside || (h.atThreshold && h.state === 'RESTRICTED') ? 2.0 : 0;
       const threat = stateWeight * (dirWeight * 0.6 + proxWeight * 0.4) + insideBonus;
       if (threat > bestThreat) {
         bestThreat = threat;
@@ -631,18 +896,20 @@ export class SimulationEngine {
         : null;
 
     const pBreach =
-      bestHazard && bestHazard.inside
+      bestHazard && (bestHazard.inside || (bestHazard.atThreshold && bestHazard.state === 'RESTRICTED'))
         ? 1.0
         : this.timeToBreach !== null && this.timeToBreach <= 50
           ? Math.max(0, Math.min(1, 1 - this.timeToBreach / 55))
           : 0.05;
 
     const dirAlign =
-      bestHazard && bestHazard.phiDeg <= 35 && bestHazard.state === 'RESTRICTED'
-        ? this.cosineAlignment
-        : bestHazard && bestHazard.phiDeg <= 35
-          ? this.cosineAlignment * 0.55
-          : 0.05;
+      bestHazard && bestHazard.atThreshold && bestHazard.state === 'RESTRICTED'
+        ? 1.0
+        : bestHazard && bestHazard.phiDeg <= 35 && bestHazard.state === 'RESTRICTED'
+          ? this.cosineAlignment
+          : bestHazard && bestHazard.phiDeg <= 35
+            ? this.cosineAlignment * 0.55
+            : 0.05;
 
     const agitationNorm = Math.min(1, Math.max(0, (this.strideCV - 3) / 14));
     const sundownFactor = this.sundowning ? 1.0 : 0.25;
@@ -696,6 +963,8 @@ export class SimulationEngine {
         triage_tier: 'LEVEL_1_RESOLVED_REDIRECT',
         lead_time_seconds: 0,
         target_hazard: 'Safe Lounge Area',
+        current_room: this.currentRoom,
+        location_sharing: this.locationSharingActive,
         clinical_summary:
           'Tier 1/2 acoustic and circadian lighting cues engaged. Resident Eleanor Vance paused near perimeter and is returning calmly toward the designated Safe Area.',
         recommended_action:
@@ -711,6 +980,8 @@ export class SimulationEngine {
         triage_tier: 'LEVEL_0_FALSE_ALARM_SUPPRESSED',
         lead_time_seconds: 0,
         target_hazard: `${hazardName} (Parallel Transit)`,
+        current_room: this.currentRoom,
+        location_sharing: this.locationSharingActive,
         clinical_summary: `Resident pacing laterally at ${this.speed.toFixed(2)} m/s (heading offset φ = ${Math.round(this.phiDeg)}°). Legacy perimeter sensors triggered ${this.legacyFalseAlarms} false alarms; WanderGuard suppressed alert via directional cone rejection.`,
         recommended_action:
           'Suppress acoustic nurse buzzer. Log motor agitation trend to daily CMAI summary.',
@@ -722,14 +993,19 @@ export class SimulationEngine {
 
     if (this.activeTier >= 3) {
       const isInside = Boolean(this.targetHazard && this.targetHazard.inside);
+      const isAtDoor = Boolean(this.targetHazard && this.targetHazard.atThreshold);
       return {
         triage_tier: this.triageTier,
-        lead_time_seconds: isInside ? 0 : leadSec || 34,
+        lead_time_seconds: isInside || isAtDoor ? 0 : leadSec || 34,
         target_hazard: hazardName,
+        current_room: this.currentRoom,
+        location_sharing: this.locationSharingActive,
         clinical_summary: isInside
           ? `PERIMETER ALERT: Eleanor Vance has entered restricted zone "${hazardName}" (Stride CV ${this.strideCV.toFixed(1)}%, RMS Jerk ${this.rmsJerk.toFixed(1)} m/s³).`
-          : `Eleanor Vance exhibits elevated stride variability (${this.strideCV.toFixed(1)}%) and high wrist jerk (${this.rmsJerk.toFixed(1)} m/s³) aligned toward ${hazardName} (cos φ = ${this.cosineAlignment.toFixed(2)}). Estimated breach in ${leadSec || 34}s.`,
-        recommended_action: isInside
+          : isAtDoor
+            ? `DOOR THRESHOLD ALERT: Eleanor Vance is directly at "${hazardName}" with elevated wrist jerk (${this.rmsJerk.toFixed(1)} m/s³). Live location sharing active.`
+            : `Eleanor Vance exhibits elevated stride variability (${this.strideCV.toFixed(1)}%) and high wrist jerk (${this.rmsJerk.toFixed(1)} m/s³) aligned toward ${hazardName} (cos φ = ${this.cosineAlignment.toFixed(2)}). Estimated breach in ${leadSec || 34}s.`,
+        recommended_action: isInside || isAtDoor
           ? `Tier 1 voice + Tier 2 optical cues active. Dispatch Nurse Sarah to ${hazardName} immediately for calm redirection.`
           : `Tier 1 voice + Tier 2 optical floor grid active. Dispatch Nurse Sarah to intercept smoothly before threshold.`,
         de_escalation_script:
@@ -743,6 +1019,8 @@ export class SimulationEngine {
         triage_tier: this.triageTier,
         lead_time_seconds: leadSec || 42,
         target_hazard: hazardName,
+        current_room: this.currentRoom,
+        location_sharing: this.locationSharingActive,
         clinical_summary: `Resident trajectory converging toward ${hazardName} during ${this.sundowning ? 'sundowning window' : 'daytime hours'}. Risk index S_risk = ${this.riskScore.toFixed(2)}.`,
         recommended_action:
           'Activate Tier 1 Smartwatch Simulated Presence prompt & Tier 2 corridor circadian dimming.',
@@ -756,7 +1034,9 @@ export class SimulationEngine {
       triage_tier: 'LEVEL_0_NOMINAL',
       lead_time_seconds: 0,
       target_hazard: 'None (Inside Safe Zone)',
-      clinical_summary: `Normal indoor ambulation (Spatial Entropy H = ${this.spatialEntropy.toFixed(2)}, Stride CV = ${this.strideCV.toFixed(1)}%). No egress intent detected.`,
+      current_room: this.currentRoom,
+      location_sharing: this.locationSharingActive,
+      clinical_summary: `Resident in ${this.currentRoom} (Spatial Entropy H = ${this.spatialEntropy.toFixed(2)}, Stride CV = ${this.strideCV.toFixed(1)}%). ${this.locationSharingActive ? 'Live location sharing active.' : 'Room privacy standby active.'}`,
       recommended_action: 'Maintain passive 25 Hz IMU + BLE 5.2 AoA fusion.',
       de_escalation_script: 'No intervention needed.',
       trigger_conversational_ai: false,
@@ -771,6 +1051,7 @@ export class SimulationEngine {
     if (this.pacingPassCooldown > 0) this.pacingPassCooldown -= dt;
 
     this._updateKinematics(dt);
+    this._evaluateDoorSensors(dt);
     this._updateSpatialEntropy();
     this._evaluateHazardsAndPrediction();
     this._evaluateGaitMetrics();

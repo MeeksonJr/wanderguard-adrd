@@ -60,6 +60,21 @@
         <span id="reopen-panel-label">◀ Triage Panel</span>
       </button>
 
+      <!-- Live Caregiver Push Notification Toast -->
+      <div id="caregiver-toast" class="caregiver-toast glass hidden" role="alert" aria-live="assertive">
+        <div class="row-between">
+          <span id="toast-badge" class="toast-badge">DOOR SENSOR</span>
+          <span id="toast-time" class="toast-time">now</span>
+          <button id="btn-dismiss-toast" class="btn-mini" title="Dismiss Notification">✕</button>
+        </div>
+        <div id="toast-title" class="toast-title">Resident Left Room 101</div>
+        <p id="toast-detail" class="toast-detail">Live smartwatch location sharing activated.</p>
+        <div class="toast-actions">
+          <button id="btn-toast-triage" class="btn-secondary">View Triage</button>
+          <button id="btn-toast-redirect" class="btn-primary">Redirect Resident</button>
+        </div>
+      </div>
+
       <!-- Floating Draw Zone Banner (in 3D/2D Simulation Mode) -->
       <div id="draw-banner" class="draw-banner hidden">
         <span>Draw Mode Active: Drag across floor to place a Red "Do Not Enter" zone</span>
@@ -113,6 +128,27 @@
             </div>
           </div>
 
+          <div class="card location-card">
+            <div class="row-between">
+              <span class="section-title">Live Room &amp; Location Sharing</span>
+              <button id="btn-enable-push" class="btn-mini" title="Enable Browser Push Alerts">
+                Enable Push
+              </button>
+            </div>
+            <div class="loc-row">
+              <span class="loc-label">Current Area:</span>
+              <span id="val-current-room" class="loc-value">Room 101 (Eleanor)</span>
+            </div>
+            <div class="loc-row">
+              <span class="loc-label">Location Feed:</span>
+              <span id="badge-location-sharing" class="loc-badge loc-standby">ROOM STANDBY</span>
+            </div>
+            <div class="loc-row">
+              <span class="loc-label">Live Coords:</span>
+              <span id="val-live-coords" class="loc-coords">--</span>
+            </div>
+          </div>
+
           <div class="telemetry-grid">
             <div class="metric-box">
               <span class="metric-label">Stride CV</span>
@@ -148,9 +184,19 @@
 
           <div class="card">
             <div class="row-between">
-              <span class="section-title">Interactive Door Geofences (Tap to Cycle)</span>
+              <span class="section-title">Door Sensors &amp; Geofences</span>
+              <button id="btn-sim-door-test" class="btn-mini" title="Simulate Hardware Door Sensor Trigger">
+                Sim Door Open
+              </button>
             </div>
             <div class="door-grid" id="door-buttons"></div>
+          </div>
+
+          <div class="card">
+            <div class="section-title">Caregiver Sensor Log</div>
+            <div id="sensor-feed-list" class="sensor-feed-list">
+              <div class="feed-empty">Waiting for door contact or room-exit events...</div>
+            </div>
           </div>
 
           <div class="card llm-card">
